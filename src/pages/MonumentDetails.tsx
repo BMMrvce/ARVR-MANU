@@ -102,86 +102,74 @@ export default function MonumentDetails() {
     }
   };
 
+  const playWithSpeechAPI = (text: string, language: string) => {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = language === 'en' ? 'en-US' : 'kn-IN';
+    utterance.rate = 0.9;
+    utterance.pitch = 1;
+    const voices = window.speechSynthesis.getVoices();
+    const langCode = language === 'en' ? 'en' : 'kn';
+    const voice = voices.find(v => v.lang.startsWith(langCode))
+      || voices.find(v => v.lang.startsWith('en'))
+      || voices[0];
+    if (voice) utterance.voice = voice;
+    window.speechSynthesis.speak(utterance);
+  };
+
   const handleAudio = async (language: string) => {
     if (!monument) return;
-    
+
     setAudioLoading(true);
+
     try {
-      // Track story/narration view with language for analytics
       if (stories.length > 0) {
         trackStoryView(stories[0].id, language);
       }
 
-      let textToSpeak = monument.description;
+      const langLabel = language === 'en' ? 'English' : 'Kannada';
+      setNarrationText(monument.description);
+      setNarrationLanguage(langLabel);
 
-      // Try to get AI-enhanced narration text from edge function
-      try {
-        const { data, error } = await supabase.functions.invoke('text-to-speech', {
-          body: { text: monument.description, language }
-        });
-
-        if (!error && data?.text) {
-          textToSpeak = data.text;
-        }
-      } catch (functionError) {
-        // Edge function failed, fall back to monument description
-        console.warn('Edge function unavailable, using monument description:', functionError);
+      if (!('speechSynthesis' in window)) {
+        setNarrationModal(true);
+        toast({ title: "Narration Ready", description: "Read the text below — audio not supported in this browser." });
+        return;
       }
 
-      setNarrationText(textToSpeak);
-      setNarrationLanguage(language === 'en' ? 'English' : 'Kannada');
+      // Wait for voices to load (required on first call in Chrome)
+      let voices = window.speechSynthesis.getVoices();
+      if (voices.length === 0) {
+        await new Promise<void>((resolve) => {
+          const handler = () => {
+            voices = window.speechSynthesis.getVoices();
+            window.speechSynthesis.removeEventListener('voiceschanged', handler);
+            resolve();
+          };
+          window.speechSynthesis.addEventListener('voiceschanged', handler);
+          setTimeout(resolve, 1500);
+        });
+        voices = window.speechSynthesis.getVoices();
+      }
+
+      const hasKannadaVoice = voices.some(v => v.lang.startsWith('kn'));
+
+      if (language === 'kn' && !hasKannadaVoice) {
+        setNarrationModal(true);
+        toast({
+          title: "Kannada voice not available",
+          description: "Your browser/OS doesn't have a Kannada voice. Install Google Chrome or use an Android device for Kannada narration.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      playWithSpeechAPI(monument.description, language);
       setNarrationModal(true);
-
-      // Use Web Speech API for actual audio playback
-      if ('speechSynthesis' in window) {
-        // Cancel any ongoing speech
-        window.speechSynthesis.cancel();
-        
-        const utterance = new SpeechSynthesisUtterance(textToSpeak);
-        utterance.lang = language === 'en' ? 'en-US' : 'kn-IN';
-        utterance.rate = 0.9;
-        utterance.pitch = 1;
-        
-        // Get available voices - with fallback if voices not loaded
-        let voices = window.speechSynthesis.getVoices();
-        
-        // If voices are not loaded, wait for them to load
-        if (voices.length === 0) {
-          await new Promise<void>((resolve) => {
-            const onVoicesChanged = () => {
-              voices = window.speechSynthesis.getVoices();
-              window.speechSynthesis.removeEventListener('voiceschanged', onVoicesChanged);
-              resolve();
-            };
-            window.speechSynthesis.addEventListener('voiceschanged', onVoicesChanged);
-            // Fallback timeout in case voiceschanged never fires
-            setTimeout(resolve, 1000);
-          });
-        }
-        
-        const langCode = language === 'en' ? 'en' : 'kn';
-        const voice = voices.find(v => v.lang.startsWith(langCode)) || voices.find(v => v.lang.includes('en')) || voices[0];
-        if (voice) utterance.voice = voice;
-        
-        window.speechSynthesis.speak(utterance);
-        
-        toast({
-          title: "Now Playing",
-          description: `${language === 'en' ? 'English' : 'Kannada'} narration started`,
-        });
-      } else {
-        toast({
-          title: "Narration Ready",
-          description: "Your browser doesn't support audio playback. Read the text below.",
-          variant: "default",
-        });
-      }
+      toast({ title: "Now Playing", description: `${langLabel} narration started` });
     } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message || "Failed to generate audio",
-        variant: "destructive",
-      });
+      toast({ title: "Error", description: error.message || "Failed to play audio", variant: "destructive" });
     } finally {
       setAudioLoading(false);
     }
@@ -491,9 +479,7 @@ export default function MonumentDetails() {
       {/* Narration Modal */}
       <Dialog open={narrationModal} onOpenChange={(open) => {
         setNarrationModal(open);
-        if (!open && 'speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-        }
+        if (!open && 'speechSynthesis' in window) window.speechSynthesis.cancel();
       }}>
         <DialogContent className="max-w-2xl max-h-[80vh] overflow-y-auto">
           <DialogHeader>
@@ -513,13 +499,7 @@ export default function MonumentDetails() {
           <div className="flex gap-2 mt-4">
             <Button
               onClick={() => {
-                if ('speechSynthesis' in window) {
-                  window.speechSynthesis.cancel();
-                  const utterance = new SpeechSynthesisUtterance(narrationText);
-                  utterance.lang = narrationLanguage === 'English' ? 'en-US' : 'kn-IN';
-                  utterance.rate = 0.9;
-                  window.speechSynthesis.speak(utterance);
-                }
+                playWithSpeechAPI(narrationText, narrationLanguage === 'English' ? 'en' : 'kn');
               }}
               className="flex-1"
             >
@@ -529,9 +509,7 @@ export default function MonumentDetails() {
             <Button
               variant="outline"
               onClick={() => {
-                if ('speechSynthesis' in window) {
-                  window.speechSynthesis.cancel();
-                }
+                if ('speechSynthesis' in window) window.speechSynthesis.cancel();
               }}
               className="flex-1"
             >
